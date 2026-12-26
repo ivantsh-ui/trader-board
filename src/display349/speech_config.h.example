@@ -1,0 +1,18 @@
+// GENERATED LOCALLY -- not committed.
+//
+// The board's WiFi credentials and the LAN address of the rig that serves
+// the ticker data. Copy this file to src/display349/speech_config.h and
+// fill in the values, or run tools/make_speech_config.sh.
+//
+// The firmware builds without this header (it falls back to placeholders
+// and simply never connects), so a clean checkout compiles. With no config
+// the board powers up, shows its boot screen, and never fetches.
+#pragma once
+
+#define WIFI_SSID "CHANGE-ME"
+#define WIFI_PASS "***"
+
+// LAN address of the rig running the ticker server -- the same host that
+// serves /api/state and the OTA endpoints on port 8766. Use a static IP or
+// a hostname the board's WiFi can reach.
+#define TTS_HOST "192.0.2.1"

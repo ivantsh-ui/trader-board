@@ -1,0 +1,18 @@
+# Local config -- never commit WiFi credentials or the rig address.
+src/display349/speech_config.h
+
+# Secrets / keys
+.env
+*.pem
+*.key
+
+# PlatformIO build artifacts (firmware.bin, bootloader, etc. live here)
+.pio/
+.build/
+
+# Python / editor cruft
+.venv/
+__pycache__/
+*.pyc
+compile_commands.json
+.DS_Store
