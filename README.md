@@ -1,5 +1,7 @@
 # Trader board — Waveshare ESP32-S3-Touch-LCD-3.49
 
+<img src="docs/images/trader-board.jpg" alt="The trader board on the desk, mid-session" width="700">
+
 Firmware for the Waveshare ESP32-S3-Touch-LCD-3.49 running it as a landscape
 ticker display: Heikin-Ashi candles, a session VWAP line, and a signal strip for
 one symbol, refreshed over Wi-Fi from a server on your LAN.
