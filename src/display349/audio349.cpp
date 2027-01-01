@@ -80,6 +80,10 @@ constexpr uint8_t kGainCode = 4;  // the vendor driver's code for 30 dB
 // above the noise floor, sound is coming out.
 volatile bool s_testRequested = false;
 volatile int s_testPeak = 0;
+// The peak alone cannot tell "the test finished and heard nothing" from
+// "the test has not finished yet" -- a genuine 0 peak is exactly the case we
+// need to read. This flag says the measurement is done.
+volatile bool s_testDone = false;
 
 // A PCM buffer waiting to be played. The speech task fills it in and
 // the audio task plays it, because the I2S link has a single owner.
@@ -381,6 +385,7 @@ void audioTask(void*) {
         heap_caps_free(tone);
       }
       s_testPeak = peak;
+      s_testDone = true;
       Serial.printf("audio349: speaker test peak=%d (psram -> internal -> i2s)\n",
                     peak);
       // (0x44 stays as the vendor leaves it: I2C noise immunity.)
@@ -425,11 +430,19 @@ void audioTask(void*) {
       const uint32_t phaseStep = ((uint32_t)req.hz << 16) / kSampleRate;
       uint32_t phase = 0;
       uint32_t done = 0;
+      // A zero-frequency request is a SILENT GAP, written out explicitly.
+      // It is what makes a "double beep" two pulses rather than one long
+      // tone: two same-pitch tones queued back-to-back merge into a single
+      // continuous sound, because the queue renders each tone to completion
+      // before reading the next.
+      const bool silent = (req.hz == 0);
       while (done < total) {
         const uint32_t n = (total - done) < 128 ? (total - done) : 128;
         int16_t frame[128 * 2];
         for (uint32_t i = 0; i < n; ++i) {
-          const int16_t v = (int16_t)(sin((float)phase * (2.0f * 3.14159265f) / 65536.0f) * 12000.0f);
+          const int16_t v = silent
+              ? 0
+              : (int16_t)(sin((float)phase * (2.0f * 3.14159265f) / 65536.0f) * 12000.0f);
           frame[i * 2] = v;
           frame[i * 2 + 1] = v;
           phase = (phase + phaseStep) & 0xFFFFu;
@@ -669,16 +682,34 @@ bool beep(uint16_t hz, uint16_t ms) {
   return true;
 }
 
+bool beepSilence(uint16_t ms) {
+  if (!ms || !s_toneQueue) {
+    return false;
+  }
+  // hz == 0 marks the request as a silent gap; the audio task writes zeros
+  // for it. Same queue, same overflow check, same drop reporting as beep().
+  const ToneReq req = {0, ms};
+  if (xQueueSend(s_toneQueue, &req, 0) != pdTRUE) {
+    Serial.printf("audio349: beepSilence(%u) DROPPED -- tone queue full\n",
+                  (unsigned)ms);
+    return false;
+  }
+  return true;
+}
+
 uint32_t rxBytes() { return s_rxBytes; }
 
 int rxPeak() { return s_peak; }
 
 void requestSpeakerTest() {
   s_testPeak = 0;
+  s_testDone = false;
   s_testRequested = true;
 }
 
 int speakerTestResult() { return s_testPeak; }
+
+bool speakerTestDone() { return s_testDone; }
 
 bool playPcm(const uint8_t* data, size_t bytes) {
   if (!data || bytes == 0 || s_pcmBusy) {

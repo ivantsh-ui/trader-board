@@ -48,6 +48,7 @@ constexpr uint32_t kFirstCheckDelayMs = 60 * 1000;
 constexpr size_t kChunk = 4096;
 
 volatile bool g_busy = false;
+volatile bool g_lastCheckOk = false;
 char g_available[64] = {0};
 
 // The counters are written from the OTA task and read from the render loop,
@@ -354,6 +355,7 @@ void otaTask(void*) {
     ++g_checks;
     Manifest m;
     const bool got = readManifest(&m);
+    g_lastCheckOk = got;
     Serial.printf("ota349: check %u, running %s, rig offers %s\n",
                   (unsigned)g_checks, trader_version::kBuild,
                   got ? m.version : "<no manifest>");
@@ -408,6 +410,7 @@ void begin() {
 bool busy() { return g_busy; }
 const char* version() { return trader_version::kBuild; }
 const char* availableVersion() { return g_available; }
+bool lastCheckOk() { return g_lastCheckOk; }
 uint32_t checks() { return g_checks; }
 uint32_t applied() { return g_applied; }
 

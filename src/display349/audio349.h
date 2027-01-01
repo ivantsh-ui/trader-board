@@ -40,6 +40,19 @@ int micLevel();
 // Play a sine tone. Used for the boot chime and for the "pet" beep.
 bool beep(uint16_t hz, uint16_t ms);
 
+// Enqueue a SILENT gap of `ms` milliseconds into the tone queue.
+//
+// WHY THIS EXISTS: two tones queued back-to-back play as ONE continuous
+// sound -- the audio task drains the queue and renders each tone to
+// completion before reading the next, so two same-pitch tones of 80 ms merge
+// into a single 160 ms tone. A "double beep" therefore needs a real gap
+// between the two pulses, not just two queue entries.
+//
+// This is additive: a zero-frequency tone request renders as digital silence
+// (the sine generator holds phase at 0), and it is written out explicitly so
+// the silence does not depend on that coincidence.
+bool beepSilence(uint16_t ms);
+
 // Codec output volume, 0..100.
 void setVolume(uint8_t pct);
 
@@ -65,5 +78,6 @@ int speechLevel();
 // peak sample the microphone saw; call speakerTestResult() after.
 void requestSpeakerTest();
 int speakerTestResult();
+bool speakerTestDone();
 
 }  // namespace audio349

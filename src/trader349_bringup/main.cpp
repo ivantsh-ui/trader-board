@@ -133,7 +133,21 @@ uint32_t g_lastTouchMs = 0;
 uint32_t g_frames = 0;
 bool g_hbOn = false;          // 1 Hz heartbeat '$' on/off (Johnny 24 Dec)
 bool g_audioOk = false;       // speaker up -- signal-flip beeps (Johnny 24 Dec)
+// The speaker self-test's verdict (Johnny 29 Dec). g_spkPeak is the peak
+// the MICROPHONE measured while the board played a 1 kHz tone through the
+// speaker: a non-zero number proves the tone reached the air, with no human
+// ear in the loop. -1 means the test has never run.
+int g_spkPeak = -1;
+bool g_spkMicOk = false;      // the mic was up during that test
 char g_prevSigLabel[24] = ""; // previous "STATE DIRECTION" label, for flip beeps
+// Candle-colour flip beeps (Johnny 1 Jan 2027): the LATEST bar's colour,
+// tracked across polls. -1 = no reading yet (the first fetch only records),
+// 0 = the bar is RED, 1 = the bar is GREEN. A flip RED<->GREEN beeps:
+// green->red is ONE low tone, red->green is a DOUBLE high tone.
+int g_prevCandleColor = -1;
+// A fetch that fails must NOT move the colour state: the bar did not change,
+// the board simply could not see it. Otherwise a network blip would be
+// indistinguishable from a real colour flip.
 // Battery monitor (Johnny 25 Dec): the 18650 is sensed through a 3:1
 // divider on GPIO4 = ADC1 channel 3 (Waveshare 01_ADC_Test recipe).
 adc_oneshot_unit_handle_t g_adcUnit = nullptr;
@@ -276,6 +290,50 @@ static void drawBattery() {
   }
 }
 
+// ---------------------------------------------------------------- OTA status
+// Johnny 31 Dec: the OTA state beside the battery, so the glass says whether
+// the board is current without needing the rig's journal.
+//
+// The rig's manifest check runs every 5 min, so this line is the BOARD's own
+// view of its firmware -- and, just as usefully, the failure that cost us an
+// 8-hour outage on 30 Dec: when the laptop left the 'tts' network the board
+// could not reach the rig at all, and that is exactly what "OTA ERR" means.
+// The DATA line already goes stale in that case; this line names the reason.
+//
+//   OTA UPD  an image is downloading right now (amber)
+//   OTA OK   the last check succeeded and the rig offers what is running (green)
+//   OTA ERR  the rig was unreachable, or a newer image exists that could not
+//            be applied (red)
+//   OTA --   no check has completed yet -- the first one waits 60 s after
+//            boot so it never competes with the boot for the network (muted)
+static void drawOtaStatus() {
+  const char* label;
+  uint16_t col;
+  const char* avail = ota349::availableVersion();
+  if (ota349::busy()) {
+    label = "OTA UPD";
+    col = pal::amber;
+  } else if (ota349::checks() == 0 || avail[0] == '\0') {
+    label = "OTA --";
+    col = pal::muted;
+  } else if (!ota349::lastCheckOk()) {
+    label = "OTA ERR";
+    col = pal::red;
+  } else if (strcmp(avail, ota349::version()) != 0) {
+    // A newer image exists but is not being applied: the pull failed and the
+    // board stayed on the running image. The next check will try again.
+    label = "OTA ERR";
+    col = pal::red;
+  } else {
+    label = "OTA OK";
+    col = pal::green;
+  }
+  // Sits to the RIGHT of the battery's percent text, on the same baseline.
+  // x=76 clears a full "100%" (which ends around x=72) and still lands well
+  // inside zone A (ZA_W=150).
+  txt(label, 76, H - 21, col, &lgfx::fonts::DejaVu9);
+}
+
 // ---------------------------------------------------------------- fetch
 bool fetchState();
 
@@ -331,6 +389,19 @@ void draw() {
   // between the version (y=100) and the battery (y=150).
   txt(g_audioOk ? "AUDIO OK" : "AUDIO FAIL", 6, 114,
       g_audioOk ? pal::green : pal::red, &lgfx::fonts::DejaVu9, false, ZA_W - 12);
+  // The speaker self-test's verdict (Johnny 29 Dec): the peak the microphone
+  // measured while the board played a 1 kHz tone through the speaker. A
+  // healthy chain shows a real number; a silent one shows a tiny one. y=128
+  // sits clear between this and the battery (y=150).
+  if (g_spkPeak >= 0) {
+    const bool spkOk = g_spkPeak > 2000;
+    char spk[28];
+    snprintf(spk, sizeof(spk), "SPK %s %d", spkOk ? "OK" : "SILENT", g_spkPeak);
+    txt(spk, 6, 128, spkOk ? pal::green : pal::red,
+        &lgfx::fonts::DejaVu9, false, ZA_W - 12);
+  } else {
+    txt("SPK --", 6, 128, pal::muted, &lgfx::fonts::DejaVu9, false, ZA_W - 12);
+  }
 
   if (n <= 0) {
     txt("no bars", CHART_X, CHART_TOP + 10, pal::muted, &lgfx::fonts::DejaVu9);
@@ -534,6 +605,9 @@ void draw() {
   // ---- battery capacity, bottom-left corner (Johnny 25 Dec) ----
   drawBattery();
 
+  // ---- OTA state, beside the battery (Johnny 31 Dec) ----
+  drawOtaStatus();
+
   // ---- heartbeat '$' (top-right corner): blinks 1 Hz so Johnny can see the
   // board is alive and not frozen. Toggled in loop(); redrawn from cache.
   if (g_hbOn) txt("$", W - 13, 1, pal::green, &lgfx::fonts::DejaVu12);
@@ -603,6 +677,51 @@ bool fetchState() {
       }
     }
     strcpy(g_prevSigLabel, label);
+  }
+
+  // Candle-colour flip beeps (Johnny 1 Jan 2027): when the LATEST bar's
+  // colour flips RED->GREEN play a DOUBLE high tone; GREEN->RED plays ONE
+  // low tone. This is what Johnny asked for: the bar turning red beeps, the
+  // bar turning green beeps twice.
+  //
+  // The colour is the HA body's own colour -- the SAME `hc >= ho` test the
+  // renderer uses for the drawn candle -- so the beep and the pixels on the
+  // glass can never disagree about what colour the bar is.
+  //
+  // Edge-triggered: only a CHANGE beeps. The first fetch after boot only
+  // records the colour, so powering the board on never beeps.
+  if (g_audioOk) {
+    JsonArray bars = g_doc["bars"].as<JsonArray>();
+    const int n = bars.size();
+    if (n >= 1) {
+      JsonObject lastBar = bars[n - 1];
+      const float ho = lastBar["ho"].as<float>();
+      const float hc = lastBar["hc"].as<float>();
+      // A wide outlier bar is drawn dimmed GREY, not red or green. It is the
+      // deliberate outlier marker (trap 6), so it has no colour to flip and
+      // must NOT fire a beep -- it would read as a red/green change that the
+      // glass does not show.
+      const bool wide = lastBar["wide"] | false;
+      if (!wide) {
+        const int color = (hc >= ho) ? 1 : 0;   // 1 = green, 0 = red
+        if (g_prevCandleColor != -1 && color != g_prevCandleColor) {
+          if (color == 0) {
+            // GREEN -> RED: one low tone.
+            audio349::beep(440, 120);
+            Serial.println("trader: candle GREEN -> RED (single beep)");
+          } else {
+            // RED -> GREEN: a DOUBLE high tone. Two pulses with a SILENT
+            // GAP between them -- without the gap the queue renders them as
+            // one continuous 160 ms tone, which is not a double beep at all.
+            audio349::beep(988, 80);
+            audio349::beepSilence(140);
+            audio349::beep(988, 80);
+            Serial.println("trader: candle RED -> GREEN (double beep)");
+          }
+        }
+        g_prevCandleColor = color;
+      }
+    }
   }
   g_haveData = true;
   draw();
@@ -762,13 +881,55 @@ void setup() {
   if (g_audioOk) audio349::setVolume(60);
   Serial.printf("trader349: audio %s\n", g_audioOk ? "up" : "FAILED");
 
-  // Tone-queue glide test (Johnny 26 Dec): the signal-flip notification fires
-  // two tones back-to-back; confirm the queue plays them as a glide instead of
-  // the second overwriting the first. Rising pattern: 659 Hz then 988 Hz.
-  if (g_audioOk) {
+  // Speaker self-test (Johnny 29 Dec): the flip beeps stayed silent, and the
+  // audio-init result only reaches the serial console, which is dead on this
+  // board. So the VERDICT rides the glass. The mic-based self-test plays a
+  // 1 kHz tone and measures what the microphone hears: a real peak proves the
+  // whole chain -- tone generator, codec, amplifier, speaker -- produced
+  // actual acoustic output, with no human ear in the loop. The peak is stored
+  // in NVS and shown on the glass from then on.
+  //
+  // The gate is the FIRMWARE VERSION: the test re-arms on every version bump
+  // and fires exactly once per build. A bare test tone on every boot was
+  // debug residue Johnny flagged as noise.
+  g_prefs.begin("trader349", false);
+  const String testedVer = g_prefs.getString("spk_ver", "");
+  const bool spkArmed = (testedVer != TRADER_FIRMWARE_VERSION);
+  if (!spkArmed) {
+    g_spkPeak = g_prefs.getInt("spk_peak", -1);
+    g_spkMicOk = g_prefs.getBool("spk_mic", false);
+  }
+  g_prefs.end();
+
+  // Always report the stored verdict on the boot log. The mic peak is the
+  // only proof that the speaker actually produced sound, and the serial
+  // console is the only place it can be read without reading the glass.
+  Serial.printf("trader349: speaker verdict peak=%d mic=%s\n",
+                g_spkPeak, g_spkMicOk ? "up" : "down");
+
+  if (g_audioOk && spkArmed) {
+    audio349::requestSpeakerTest();
+    const uint32_t ts = millis();
+    while (!audio349::speakerTestDone() && millis() - ts < 4000) {
+      delay(50);
+    }
+    g_spkPeak = audio349::speakerTestResult();
+    g_spkMicOk = audio349::micReady();
+    // A long, unmistakable tone for Johnny's ears as well -- 900 ms, not the
+    // 90 ms tick that is easy to miss.
+    audio349::beep(880, 900);
+    // Tone-queue glide test (Johnny 26 Dec): the signal-flip notification fires
+    // two tones back-to-back; confirm the queue plays them as a glide instead
+    // of the second overwriting the first. Rising pattern: 659 Hz then 988 Hz.
     audio349::beep(659, 90);
     audio349::beep(988, 130);
-    Serial.println("trader349: tone-queue glide test (659->988 rising)");
+    Serial.printf("trader349: speaker self-test peak=%d mic=%s\n",
+                  g_spkPeak, g_spkMicOk ? "up" : "down");
+    g_prefs.begin("trader349", false);
+    g_prefs.putInt("spk_peak", g_spkPeak);
+    g_prefs.putBool("spk_mic", g_spkMicOk);
+    g_prefs.putString("spk_ver", TRADER_FIRMWARE_VERSION);
+    g_prefs.end();
   }
 
   // Battery monitor (Johnny 25 Dec): ADC on GPIO4 (ADC1 ch3, 3:1 divider).

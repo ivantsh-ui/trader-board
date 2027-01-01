@@ -20,8 +20,11 @@ GET http://<rig>:8766/api/state?symbol=<SYMBOL>
 ```
 
 The server fetches recent 5-minute candles, transforms them (Heikin-Ashi + VWAP),
-derives a signal, and returns JSON. The board renders what comes back and beeps
-when the signal flips between `CLEAR UP` and `CLEAR DOWN`. The same host:port also
+derives a signal, and returns JSON. The board renders what comes back and beeps on
+two triggers: when the **signal label** flips between `CLEAR UP` and `CLEAR DOWN`,
+and when the **latest candle's colour** flips (added in 0.1.41 — green→red plays
+one low tone, red→green plays a double high tone with a real silent gap between
+the pulses, so it is heard as two beeps, not one long tone). The same host:port also
 serves firmware over-the-air. **All the math stays server-side** — the board only
 draws.
 
@@ -31,6 +34,33 @@ draws.
   landscape), capacitive touch, ES8311 speaker + ES7210 mic.
 - 16 MB flash, OPI PSRAM, DIO flash mode.
 - Built as the `trader-349` PlatformIO env (ESP32-S3, Arduino, C++17).
+
+## What's new in 0.1.41 (since 0.1.35)
+
+- **Candle-colour flip beeps (0.1.41).** The latest bar's colour is tracked
+  with the SAME `hc >= ho` test the renderer draws candles with, so the beep
+  and the pixels can never disagree. Green→red plays one low tone;
+  red→green plays a double high tone separated by a real silent gap
+  (`audio349::beepSilence()`), because two same-pitch tones queued
+  back-to-back otherwise merge into one continuous sound. Edge-triggered:
+  the first fetch after boot only records, so powering on never beeps; a
+  dimmed grey outlier bar never beeps; a failed fetch never moves the state.
+- **On-glass OTA status (0.1.40).** A status line beside the battery reports
+  the firmware-update state: `OTA UPD` (downloading), `OTA OK` (last check
+  succeeded and the rig offers what is running), `OTA ERR` (rig unreachable,
+  or a newer image exists that could not be applied), `OTA --` (no check
+  completed yet). It names the failure that used to be invisible: a board
+  orphaned when the rig leaves the network.
+- **Mic-based speaker self-test (0.1.37/0.1.38).** At boot the board plays a
+  1 kHz tone and measures what the microphone hears — a non-zero peak proves
+  the tone, codec, amplifier and speaker all work with no ear in the loop
+  (a longer 880 Hz / 900 ms tone plays alongside it so the sound is audible
+  to a human too). The verdict is stored in NVS and shown on the glass
+  (`SPK OK <n>` / `SPK SILENT <n>`) and printed on every boot log. It
+  re-arms on each firmware version bump, so it fires exactly once per build.
+- **Speaker-test completion flag (0.1.37).** `audio349::speakerTestDone()`
+  separates "the test finished and heard nothing" (a genuine 0 peak) from
+  "the test has not finished yet" — the two were indistinguishable before.
 
 ## Build
 
@@ -176,7 +206,7 @@ running mean of the typical price and set `vwap_basis` to
 
 `signal.state` / `signal.direction` are computed on the server from the candles —
 the board only renders them and beeps when the label flips between `CLEAR UP` and
-`CLEAR DOWN`. The reference rig derives an exhaustion signal from the Heikin-Ashi
+`CLEAR DOWN` (and, since 0.1.41, when the latest candle's colour flips). The reference rig derives an exhaustion signal from the Heikin-Ashi
 bodies and tracks a measured hit rate; **that tuning and backtest are research and
 are intentionally not part of this firmware-only repo.** Compute your own signal,
 or serve a constant `{"state": "CLEAR", "direction": "UP"}` to light up the chart
@@ -193,7 +223,9 @@ The board also checks for firmware updates over the same connection:
 The board verifies the download's SHA-256 against the manifest before writing it
 to the inactive OTA slot; a mismatch aborts and leaves the running firmware
 untouched. It polls the manifest every 5 minutes and only flashes when the
-manifest version differs from the running one.
+manifest version differs from the running one. The last check's outcome is
+shown on the glass beside the battery (`OTA OK` / `OTA ERR` / `OTA UPD`), so
+an unreachable rig is visible without a serial console.
 
 ### Serving it
 

@@ -43,6 +43,11 @@ const char* version();
 // The version the rig last reported as available, or "" if none.
 const char* availableVersion();
 
+// True when the LAST manifest check succeeded. False means the rig was
+// unreachable (or the manifest unreadable) on the most recent try -- the
+// failure that orphans the board when the laptop leaves the 'tts' network.
+bool lastCheckOk();
+
 // How many checks have run, and how many updates have completed.
 uint32_t checks();
 uint32_t applied();
